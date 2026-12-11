@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.3](https://github.com/dkarter/vellum/compare/v1.6.2...v1.6.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** update css-what to 8.1.0 ([50605de](https://github.com/dkarter/vellum/commit/50605deb431241fed8d37601c6730d696d40129a))
+* verify tagged releases before publishing ([#88](https://github.com/dkarter/vellum/issues/88)) ([1c6e25d](https://github.com/dkarter/vellum/commit/1c6e25db2751c53177d4ed99c3a728d9085ed0c1))
+
 ## [1.6.2](https://github.com/dkarter/vellum/compare/v1.6.1...v1.6.2) (2026-11-21)
 
 
