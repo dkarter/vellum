@@ -5,7 +5,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ concurrency:
 jobs:
   ci:
     # The local workflow and its checkouts use the tagged commit.
+    if: ${{ github.event.created }}
     uses: ./.github/workflows/ci.yml
 
   build-release:
@@ -183,12 +184,17 @@ jobs:
           set -euo pipefail
           # Release Please pushes the tag before it creates the draft.
           for attempt in {1..12}; do
-            if draft="$(gh release view "${TAG_NAME}" --json isDraft --jq .isDraft)"; then
-              if [[ "${draft}" == true ]]; then
-                exit 0
+            if release="$(gh release view "${TAG_NAME}" --json isDraft,targetCommitish)"; then
+              if ! jq -e --arg sha "${SOURCE_SHA}" '.isDraft and .targetCommitish == $sha' <<< "${release}" >/dev/null; then
+                echo "::error::Release ${TAG_NAME} is not a draft targeting ${SOURCE_SHA}."
+                exit 1
               fi
-              echo "::error::Release ${TAG_NAME} is already published."
-              exit 1
+              tag_sha="$(gh api "repos/${GH_REPO}/commits/refs%2Ftags%2F${TAG_NAME}" --jq .sha)"
+              if [[ "${tag_sha}" != "${SOURCE_SHA}" ]]; then
+                echo "::error::Tag ${TAG_NAME} points to ${tag_sha}, expected ${SOURCE_SHA}."
+                exit 1
+              fi
+              exit 0
             fi
             if (( attempt < 12 )); then
               sleep 5
@@ -236,4 +242,17 @@ jobs:
           done
 
       - name: Publish release after all archives are verified
-        run: gh release edit "${TAG_NAME}" --draft=false
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="$(gh release view "${TAG_NAME}" --json isDraft,targetCommitish)"
+          if ! jq -e --arg sha "${SOURCE_SHA}" '.isDraft and .targetCommitish == $sha' <<< "${release}" >/dev/null; then
+            echo "::error::Release ${TAG_NAME} is not a draft targeting ${SOURCE_SHA}."
+            exit 1
+          fi
+          tag_sha="$(gh api "repos/${GH_REPO}/commits/refs%2Ftags%2F${TAG_NAME}" --jq .sha)"
+          if [[ "${tag_sha}" != "${SOURCE_SHA}" ]]; then
+            echo "::error::Tag ${TAG_NAME} points to ${tag_sha}, expected ${SOURCE_SHA}."
+            exit 1
+          fi
+          gh release edit "${TAG_NAME}" --draft=false
