@@ -1,7 +1,7 @@
 name: Release
 
 # Release Please creates the tag with the release app token, so this workflow
-# runs at the release commit rather than the workflow_run default-branch commit.
+# runs at the release commit.
 on:
   push:
     tags:

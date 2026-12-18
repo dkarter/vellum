@@ -3,9 +3,6 @@ name: CI
 on:
   workflow_call:
   pull_request:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -17,6 +14,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +34,7 @@ jobs:
 
   website:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +52,7 @@ jobs:
 
   website-audit:
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
