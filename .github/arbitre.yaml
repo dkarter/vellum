@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/arbitre/main/schema/arbitre-config.json
+# "correctness" keeps the checks that 1.x releases ran. The "default" profile adds
+# security and policy rules (pinned actions, job timeouts, permissions) that
+# these workflows do not satisfy yet.
+profile: correctness
