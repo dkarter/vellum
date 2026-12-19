@@ -9,7 +9,8 @@ local checks = new Mapping<String, Step> {
   }
 
   ["arbitre"] {
-    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
+    // .github/arbitre.yaml selects the default profile and the online checks.
+    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml", ".github/dependabot.y*ml", "**/action.yml", "**/action.yaml", ".github/arbitre.yaml")
     output_summary = "hide"
     check = new CommandSpec { command = "arbitre"; effect = "read" }
   }
@@ -56,10 +57,10 @@ hooks {
       ["rust-format"] = checks["rust-format"]
       ["hk-config"] = checks["hk-config"]
       ["arbitre"] = checks["arbitre"]
-      ["gitleaks"] = (Builtins.gitleaks) {
-        scan = "staged"
+      ["betterleaks"] {
         check = new CommandSpec {
-          command = "gitleaks git --pre-commit --redact --staged --no-banner --log-level warn"
+          // betterleaks 2 reads the staged changes as a patch on stdin.
+          command = "bash -o pipefail -c 'git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --redact --no-banner --log-level warn --ignore-file .betterleaksignore'"
           effect = "read"
         }
       }

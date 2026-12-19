@@ -1,0 +1,6 @@
+# betterleaks value fingerprints of non-secrets in the Git history.
+# A GitHub private-user-images URL in the README of f62b5e2 and 5b347f8:
+# GitHub's short-lived presigned image link (JWT and X-Amz-Credential),
+# long expired. The README now uses website/src/assets/logo.png.
+6cd99af7e474e4f3789ac20611def2411e6fc135804515cc5ebba733cda8382d
+f1287e2b02f273ad2f7403acf028b9ade16e8cf89141ba1889e13bf200d9905a

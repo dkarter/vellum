@@ -5,14 +5,14 @@ vlm = "cargo run --release --bin vlm --"
 "github:crate-ci/committed" = "latest"
 "npm:@fission-ai/openspec" = { version = "latest", aube_args = "--deny-build=@fission-ai/openspec" }
 aube = "latest"
-gitleaks = "latest"
+betterleaks = "2.0.3"
 hk = "2.4.0"
 node = "26"
 ripgrep = "latest"
 rust = { version = "1.99.0", mr_boxington = true }
 mr-boxington = "1.21.1"
-arbitre = "latest"
-shellcheck = "latest"
+arbitre = "3.1.0"
+shellcheck = "0.12.0"
 
 [hooks]
 postinstall = "hk install --mise"
