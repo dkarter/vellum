@@ -27,7 +27,7 @@ Vellum SHALL allow enabling, disabling, and placing a configured preview for one
 - GIVEN `--preview`, `--no-preview`, or `--preview-position left|right|top|bottom`
 - WHEN CLI arguments are parsed
 - THEN the requested visibility and placement override palette and global defaults
-- AND the override survives a stdin source terminal restart
+- AND the override remains active when the terminal opens after reading stdin
 
 ### Requirement: Accept explicit palette paths
 
