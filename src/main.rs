@@ -1,18 +1,14 @@
 use std::{
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     io::{self, Write},
     path::PathBuf,
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
 #[cfg(unix)]
-use std::os::fd::AsFd;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::AsRawFd;
 
 use anyhow::{Context, Result, bail};
 use crossterm::{
@@ -154,49 +150,26 @@ fn main() -> Result<()> {
         bail!("preview.command is required when preview is enabled");
     }
     set_working_directory(config.cwd.as_deref())?;
-    let stdin_source = if run_request.source_cache.is_none() {
-        run_request.stdin.clone().or_else(|| {
-            config.source.stdin.then(|| source::StdinSource {
-                mode: source::StdinMode::Json,
-                fields: Vec::new(),
-            })
+    let stdin_source = run_request.stdin.or_else(|| {
+        config.source.stdin.then(|| source::StdinSource {
+            mode: source::StdinMode::Json,
+            fields: Vec::new(),
         })
-    } else {
-        None
-    };
-    let theme_browser = config.source.builtin == Some(BuiltinSource::Themes)
-        && stdin_source.is_none()
-        && run_request.source_cache.is_none();
-    let stdin_items = if let Some(stdin) = &stdin_source {
+    });
+    let theme_browser =
+        config.source.builtin == Some(BuiltinSource::Themes) && stdin_source.is_none();
+    let mut source_exhausted = true;
+    let (source_items, initial_source) = if let Some(stdin) = &stdin_source {
         if config.actions.has_refresh_action() {
             bail!("stdin CLI sources cannot be used with action on_success = 'refresh'");
         }
         let items = source::run_stdin(stdin)?;
         if !run_request.select_1 || items.len() != 1 {
-            return rerun_with_terminal_input(
-                &palette_path,
-                run_request.default_stdin_palette,
-                run_request.select_1,
-                run_request.preview_enabled,
-                run_request.preview_position,
-                &items,
-            );
-        }
-        Some(items)
-    } else {
-        None
-    };
-    let mut source_exhausted = true;
-    let (source_items, initial_source) = if let Some(items) = stdin_items {
-        config.source.remote = None;
-        (items, None)
-    } else if let Some(cache) = &run_request.source_cache {
-        if config.actions.has_refresh_action() {
-            bail!("stdin CLI sources cannot be used with action on_success = 'refresh'");
+            use_terminal_input()?;
         }
         config.source.refresh_ms = 0;
         config.source.remote = None;
-        (source::load_json(cache)?, None)
+        (items, None)
     } else if run_request.select_1 {
         let (items, exhausted) = load_select_one_source(&config)?;
         source_exhausted = exhausted;
@@ -721,7 +694,6 @@ enum Cli {
 struct RunOptions {
     palette: String,
     stdin: Option<source::StdinSource>,
-    source_cache: Option<PathBuf>,
     default_stdin_palette: bool,
     select_1: bool,
     preview_enabled: Option<bool>,
@@ -748,8 +720,6 @@ fn parse_run_options(args: &[String]) -> Result<RunOptions> {
     let mut palette = None;
     let mut mode = None;
     let mut fields = Vec::new();
-    let mut source_cache = None;
-    let mut default_stdin_palette = false;
     let mut select_1 = false;
     let mut preview_enabled = None;
     let mut preview_position = None;
@@ -791,14 +761,6 @@ fn parse_run_options(args: &[String]) -> Result<RunOptions> {
                     source: source_path.to_owned(),
                 });
             }
-            "--stdin-cache" => {
-                index += 1;
-                let path = required_flag_value(args, index, "--stdin-cache")?;
-                if source_cache.replace(PathBuf::from(path)).is_some() {
-                    bail!("--stdin-cache may only be set once");
-                }
-            }
-            "--stdin-default-palette" => default_stdin_palette = true,
             "-1" | "--select-1" => select_1 = true,
             "--preview" => preview_enabled = Some(true),
             "--no-preview" => preview_enabled = Some(false),
@@ -827,15 +789,10 @@ fn parse_run_options(args: &[String]) -> Result<RunOptions> {
     if !fields.is_empty() && mode.is_none() {
         bail!("--field requires --stdin, --lines, or --jq");
     }
-    if mode.is_some() && source_cache.is_some() {
-        bail!("stdin source options conflict with internal source cache");
-    }
-    let default_stdin_palette = default_stdin_palette
-        || (palette.is_none() && matches!(mode, Some(source::StdinMode::Auto)));
+    let default_stdin_palette = palette.is_none() && matches!(mode, Some(source::StdinMode::Auto));
     Ok(RunOptions {
         palette: palette.unwrap_or_else(|| "default".into()),
         stdin: mode.map(|mode| source::StdinSource { mode, fields }),
-        source_cache,
         default_stdin_palette,
         select_1,
         preview_enabled,
@@ -850,101 +807,18 @@ fn required_flag_value<'a>(args: &'a [String], index: usize, flag: &str) -> Resu
         .with_context(|| format!("{flag} requires a value"))
 }
 
-struct SourceCache(PathBuf);
-
-impl Drop for SourceCache {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn rerun_with_terminal_input(
-    palette: &std::path::Path,
-    default_stdin_palette: bool,
-    select_1: bool,
-    preview_enabled: Option<bool>,
-    preview_position: Option<vellum::config::PreviewPosition>,
-    items: &[source::SourceItem],
-) -> Result<()> {
-    let cache = write_source_cache(items)?;
-    let terminal_input = open_terminal_input()?;
-    let mut command =
-        Command::new(env::current_exe().context("failed to locate Vellum executable")?);
-    if !default_stdin_palette {
-        command.arg(palette);
-    }
-    command.arg("--stdin-cache").arg(&cache.0);
-    if default_stdin_palette {
-        command.arg("--stdin-default-palette");
-    }
-    if select_1 {
-        command.arg("--select-1");
-    }
-    if let Some(enabled) = preview_enabled {
-        command.arg(if enabled { "--preview" } else { "--no-preview" });
-    }
-    if let Some(position) = preview_position {
-        command.arg("--preview-position").arg(match position {
-            vellum::config::PreviewPosition::Left => "left",
-            vellum::config::PreviewPosition::Right => "right",
-            vellum::config::PreviewPosition::Top => "top",
-            vellum::config::PreviewPosition::Bottom => "bottom",
-        });
-    }
-    let status = command
-        .stdin(Stdio::from(terminal_input))
-        .status()
-        .context("failed to restart Vellum with terminal input")?;
-    drop(cache);
-    if status.success() {
-        Ok(())
-    } else {
-        std::process::exit(status.code().unwrap_or(1));
-    }
-}
-
 #[cfg(unix)]
-fn open_terminal_input() -> Result<fs::File> {
-    let terminal = io::stderr()
-        .as_fd()
-        .try_clone_to_owned()
+fn use_terminal_input() -> Result<()> {
+    // The pipe is exhausted. Read keys from the terminal we draw on, even
+    // in a multiplexer without a controlling /dev/tty.
+    nix::unistd::dup2(io::stderr().as_raw_fd(), io::stdin().as_raw_fd())
         .context("failed to duplicate the terminal for interactive input")?;
-    Ok(fs::File::from(terminal))
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn open_terminal_input() -> Result<fs::File> {
+fn use_terminal_input() -> Result<()> {
     bail!("stdin sources require a Unix terminal")
-}
-
-fn write_source_cache(items: &[source::SourceItem]) -> Result<SourceCache> {
-    for attempt in 0..100 {
-        let path = env::temp_dir().join(format!(
-            "vellum-stdin-{}-{attempt}.json",
-            std::process::id()
-        ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let file = options.open(&path);
-        match file {
-            Ok(mut file) => {
-                if let Err(error) = serde_json::to_writer(&mut file, items) {
-                    let _ = fs::remove_file(&path);
-                    return Err(error).context("failed to write stdin source cache");
-                }
-                if let Err(error) = file.flush() {
-                    let _ = fs::remove_file(&path);
-                    return Err(error).context("failed to flush stdin source cache");
-                }
-                return Ok(SourceCache(path));
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error).context("failed to create stdin source cache"),
-        }
-    }
-    bail!("failed to create a unique stdin source cache")
 }
 
 fn set_stdin_mode(target: &mut Option<source::StdinMode>, mode: source::StdinMode) -> Result<()> {
@@ -1381,7 +1255,6 @@ mod tests {
             Cli::Run(RunOptions {
                 palette: "custom.toml".into(),
                 stdin: None,
-                source_cache: None,
                 default_stdin_palette: false,
                 select_1: false,
                 preview_enabled: None,
@@ -1422,7 +1295,6 @@ mod tests {
             Cli::Run(RunOptions {
                 palette: "default".into(),
                 stdin: None,
-                source_cache: None,
                 default_stdin_palette: false,
                 select_1: false,
                 preview_enabled: None,
@@ -1534,7 +1406,6 @@ mod tests {
                         },
                     ],
                 }),
-                source_cache: None,
                 default_stdin_palette: false,
                 select_1: false,
                 preview_enabled: None,

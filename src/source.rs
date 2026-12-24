@@ -11,7 +11,10 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::os::{fd::AsRawFd, unix::process::CommandExt};
+use std::os::{
+    fd::{AsFd, AsRawFd},
+    unix::process::CommandExt,
+};
 #[cfg(not(unix))]
 use std::{
     process::{Child, ExitStatus},
@@ -186,13 +189,6 @@ fn plain_line_item(line: &str) -> SourceItem {
         .into_iter()
         .map(|field| (field.to_owned(), Value::String(line.to_owned())))
         .collect()
-}
-
-pub fn load_json(path: &Path) -> Result<Vec<SourceItem>> {
-    let file = fs::File::open(path)
-        .with_context(|| format!("failed to read stdin source cache {}", path.display()))?;
-    parse_reader(file)
-        .with_context(|| format!("failed to parse stdin source cache {}", path.display()))
 }
 
 fn run_jq(filter: &str) -> Result<Vec<SourceItem>> {
@@ -385,6 +381,7 @@ fn run_command_cancellable_unix(
 ) -> Result<Output> {
     use nix::{
         errno::Errno,
+        poll::{PollFd, PollFlags, PollTimeout, poll},
         sys::signal::{Signal, kill},
         unistd::Pid,
     };
@@ -408,6 +405,7 @@ fn run_command_cancellable_unix(
     let mut stdout_closed = false;
     let mut stderr_closed = false;
     let mut cancellation_started = None;
+    let timeout = PollTimeout::try_from(COMMAND_POLL_RATE)?;
     loop {
         if cancellation.is_cancelled() && cancellation_started.is_none() {
             cancellation_started = Some(Instant::now());
@@ -433,10 +431,14 @@ fn run_command_cancellable_unix(
                 bail!("timed out draining {label} after cancellation");
             }
         }
-        stdout_closed |= read_available(&mut stdout, &mut stdout_output)
-            .with_context(|| format!("failed to read {label} stdout"))?;
-        stderr_closed |= read_available(&mut stderr, &mut stderr_output)
-            .with_context(|| format!("failed to read {label} stderr"))?;
+        if !stdout_closed {
+            stdout_closed = read_available(&mut stdout, &mut stdout_output)
+                .with_context(|| format!("failed to read {label} stdout"))?;
+        }
+        if !stderr_closed {
+            stderr_closed = read_available(&mut stderr, &mut stderr_output)
+                .with_context(|| format!("failed to read {label} stderr"))?;
+        }
         if status.is_none() {
             status = child
                 .try_wait()
@@ -445,7 +447,22 @@ fn run_command_cancellable_unix(
         if status.is_some() && stdout_closed && stderr_closed {
             break;
         }
-        std::thread::sleep(COMMAND_POLL_RATE);
+        // Wake as soon as more output arrives. Exclude closed pipes (persistent
+        // hangup) and bound the wait so a silent command can still be cancelled.
+        let mut pipes = [
+            PollFd::new(stdout.as_fd(), PollFlags::POLLIN),
+            PollFd::new(stderr.as_fd(), PollFlags::POLLIN),
+        ];
+        let open = match (stdout_closed, stderr_closed) {
+            (false, false) => &mut pipes[..],
+            (false, true) => &mut pipes[..1],
+            (true, false) => &mut pipes[1..],
+            (true, true) => &mut pipes[..0],
+        };
+        match poll(open, timeout) {
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(error) => return Err(error).context("failed to poll source pipes"),
+        }
     }
 
     if cancellation_started.is_some() {
@@ -636,6 +653,24 @@ mod tests {
         let items = run(&command_source("printf '%s' '[{\"id\":\"one\"}]'")).unwrap();
 
         assert_eq!(items[0]["id"], "one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn src_004_background_command_drains_large_output_after_stderr_closes() {
+        let output = run_command_cancellable(
+            Command::new("sh").args([
+                "-c",
+                "printf diagnostic >&2; exec 2>&-; printf '%0200000d' 1",
+            ]),
+            "large source",
+            Some(&Cancellation::default()),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stderr, b"diagnostic");
+        assert_eq!(output.stdout.len(), 200_000);
+        assert_eq!(output.stdout.last(), Some(&b'1'));
     }
 
     #[test]
